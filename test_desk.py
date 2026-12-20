@@ -26,7 +26,7 @@ class Desk(unittest.TestCase):
 
     def test_access(self):
         guest=TestClient(server.app)
-        for path in ['/fees','/photo/1']:
+        for path in ['/fees','/photo/1','/voice','/voice/1']:
             self.assertEqual(guest.get(path).status_code,401)
         self.assertEqual(guest.post('/fees',json={}).status_code,403)
         self.assertEqual(guest.get('/').status_code,200)
@@ -52,6 +52,19 @@ class Desk(unittest.TestCase):
         self.assertEqual(self.s.post('/fees',json=dict(self.record,id=1,revision=5)).status_code,409)
         with server.database() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],5)
+
+    def test_voice(self):
+        self.assertEqual(self.s.get('/voice').json()['voice_id'],'u85ZUJcrmMUUrog2JcvZ')
+        self.s.post('/fees',json=self.record).raise_for_status()
+        self.assertEqual(self.s.get('/voice/1').status_code,409)
+        self.r.post('/fees',json=dict(id=1,revision=1,status=2)).raise_for_status()
+        self.assertEqual(self.s.get('/voice/1').status_code,404)
+        (server.DATA/'hanifa-hi.mp3').write_bytes(b'ID3-test-fixture')
+        response=self.s.get('/voice/1')
+        self.assertEqual(response.headers['content-type'],'audio/mpeg')
+        self.assertEqual(response.content,b'ID3-test-fixture')
+        self.r.post('/fees',json=dict(id=1,revision=2,status=4)).raise_for_status()
+        self.assertEqual(self.s.get('/voice/1').status_code,409)
 
     def test_invalid(self):
         for change in [dict(amount=-5),dict(date='bad'),dict(photo='bad'),dict(name=' ')]:

@@ -7,7 +7,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd -m desk && mkdir /store && chown desk /store
 COPY --from=build /totals.so .
-COPY server.py desk.js index.html ./
+COPY server.py desk.js index.html greeting.json ./
 ENV FEE_DATA=/store
 USER desk
 EXPOSE 8000

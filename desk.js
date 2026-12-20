@@ -54,15 +54,47 @@ $('form').onsubmit=e=>{e.preventDefault();if(save.disabled)return;let f=new Form
 function change(i,status){let r=records[i];if(status===3){let reason=prompt('What needs correcting?');if(!reason?.trim())return;r.reason=reason.trim()}if(status===4&&!confirm('Mark this fee as paid and stop reminders?'))return;commit({id:r.id,revision:r.revision,status,reason:r.reason})}
 function show(i){let r=records[i];modal(states[r.status]+' • '+money(r.amount),`<p><b>${esc(r.name)}</b> · Class ${esc(r.grade)}<br>Due ${esc(r.date)}</p>${r.photo?'<img alt="Fee slip" src="'+r.photo+'">':'<small>No photo attached</small>'}`+[
 '',`<p>Check the name, amount and date against the fee record before approving.</p><div class=row><button class=primary onclick="change(${i},2)">Approve</button><button onclick="change(${i},3)">Return for correction</button></div>`,
-`<label>Reminder language<select id=lang onchange="draft(${i})"><option value=en-IN>English</option><option value=hi-IN>हिन्दी</option><option value=gu-IN>ગુજરાતી</option></select></label><label>WhatsApp draft and voice script<textarea id=msg></textarea></label><small>Copy into WhatsApp or listen on this device. No messages or calls are sent automatically.</small><div class=row><button class=primary onclick="copyText()">Copy draft</button><button onclick="speak()">▶ Listen</button><button onclick="stopVoice()">Stop</button></div><p id=notice role=status></p><div class=row><button onclick="change(${i},4)">Mark paid</button><button onclick="edit(${i})">Edit & resubmit</button></div>`,
-`<p>${esc(r.reason)}</p><button class=primary onclick="edit(${i})">Correct details</button>`,'<p>This fee is settled. Reminders are off.</p>'][r.status]);if(r.status===2)draft(i);
+`<label>Reminder language<select id=lang onchange="draft(${i})"><option value=en-IN>English</option><option value=hi-IN>हिन्दी</option><option value=gu-IN>ગુજરાતી</option></select></label><label>WhatsApp draft<textarea id=msg></textarea></label><small>Copy the draft into WhatsApp. No messages or calls are sent automatically.</small><div class=row><button class=primary onclick="copyText()">Copy draft</button></div><p id=notice role=status></p>
+<hr><b>ElevenLabs · Hindi voice reminder</b>
+<small id=voiceName></small><p id=scriptText lang=hi></p>
+<button id=listen onclick="speak(${r.id})">▶ Play school recording</button>
+<audio controls hidden id=player style="width:100%"></audio>
+<small id=voiceStatus role=status>The same Hindi recording plays for every approved record, independent of the WhatsApp language.</small><div class=row><button onclick="change(${i},4)">Mark paid</button><button onclick="edit(${i})">Edit & resubmit</button></div>`,
+`<p>${esc(r.reason)}</p><button class=primary onclick="edit(${i})">Correct details</button>`,'<p>This fee is settled. Reminders are off.</p>'][r.status]);if(r.status===2){
+  draft(i);
+  const script=$('scriptText'), name=$('voiceName');
+  api('/voice').then(v=>{script.textContent=v.prompt;name.textContent=v.voice_name})
+    .catch(e=>script.textContent=e.message)
+}
 if(actor.role!=='reviewer'){
   box.querySelectorAll('button[onclick^="change"]').forEach(b=>b.remove());
   if(r.status===1)box.querySelector('p:last-of-type').textContent='Awaiting reviewer approval.'
 }}
-function draft(i){stopVoice();let r=records[i],d=new Date(r.date+'T12:00').toLocaleDateString($('lang').value,{dateStyle:'long'}),a=money(r.amount);$('msg').value=[`Dear parent, this is a reminder from Hanifa School. The fee for ${r.name} is ${a}, due on ${d}. If already paid, please disregard this message. Thank you.`,`नमस्कार अभिभावक, हनीफा स्कूल से फीस का रिमाइंडर है। ${r.name} की फीस ${a} है। भुगतान की अंतिम तारीख ${d} है। यदि भुगतान हो चुका है तो कृपया इस संदेश को अनदेखा करें। धन्यवाद।`,`નમસ્તે વાલીશ્રી, હનીફા સ્કૂલ તરફથી યાદ અપાવીએ છીએ કે ${r.name}ની ફી ${a} છે. ફી ભરવાની છેલ્લી તારીખ ${d} છે. જો ફી ભરી દીધી હોય તો આ સંદેશ અવગણશો. આભાર.`][$('lang').selectedIndex]}
+function draft(i){let r=records[i],d=new Date(r.date+'T12:00').toLocaleDateString($('lang').value,{dateStyle:'long'}),a=money(r.amount);$('msg').value=[`Assalamu Alaikum, this is a reminder from Hanifa School. The fee for ${r.name} is ${a}, due on ${d}. If already paid, please disregard this message. Thank you.`,`अस्सलामु अलैकुम। हनीफा स्कूल से फीस का रिमाइंडर है। ${r.name} की फीस ${a} है। भुगतान की अंतिम तारीख ${d} है। यदि भुगतान हो चुका है तो कृपया इस संदेश को अनदेखा करें। धन्यवाद।`,`અસ્સલામુ અલૈકુમ, હનીફા સ્કૂલ તરફથી યાદ અપાવીએ છીએ કે ${r.name}ની ફી ${a} છે. ફી ભરવાની છેલ્લી તારીખ ${d} છે. જો ફી ભરી દીધી હોય તો આ સંદેશ અવગણશો. આભાર.`][$('lang').selectedIndex]}
 async function copyText(){let m=$('msg'),n=$('notice');try{await navigator.clipboard.writeText(m.value);n.textContent='Draft copied.'}catch{m.select();n.textContent='Text selected. Choose Copy on your device.'}}
-function stopVoice(){window.speechSynthesis?.cancel()}
+let audioURL;
+function stopVoice(){
+  const player=$('player');
+  if(player){player.pause();player.removeAttribute('src')}
+  if(audioURL)URL.revokeObjectURL(audioURL);
+  audioURL=null;
+}
 box.onclose=stopVoice;
-function speak(){stopVoice();let n=$('notice');if(!window.speechSynthesis){n.textContent='Voice preview unavailable in this browser.';return}let u=new SpeechSynthesisUtterance($('msg').value);u.lang=$('lang').value;u.onerror=e=>{if(!['canceled','interrupted'].includes(e.error))n.textContent='Voice unavailable. Try another language or device.'};n.textContent='';speechSynthesis.speak(u)}
+async function speak(id){
+  const player=$('player'),button=$('listen'),status=$('voiceStatus');
+  button.disabled=true;
+  try{
+    const res=await fetch('/voice/'+id);
+    if(res.status===401){signedOut();return}
+    if(!res.ok)throw Error((await res.json()).detail);
+    const blob=await res.blob();
+    if(!box.open||player!==$('player'))return;
+    audioURL=URL.createObjectURL(blob);
+    player.src=audioURL;
+    player.hidden=false;button.hidden=true;
+    status.textContent='Saved school recording · No call placed';
+    player.onerror=()=>{status.textContent='Unable to play this MP3. Check the installed recording.'};
+    try{await player.play()}catch{status.textContent='Press play in the audio controls.'}
+  }catch(e){status.textContent=e.message;button.disabled=false}
+}
 refresh()

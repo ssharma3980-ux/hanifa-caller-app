@@ -68,6 +68,24 @@ def home():
 def script():
     return FileResponse(ROOT/'desk.js',media_type='text/javascript')
 
+@app.get('/voice')
+def greeting(request: Request):
+    with database() as db:
+        user(db, request)
+    return FileResponse(ROOT/'greeting.json', media_type='application/json')
+
+@app.get('/voice/{key}')
+def recording(key: int, request: Request):
+    with database() as db:
+        user(db, request)
+        fee = db.execute('SELECT status FROM fees WHERE id=?', (key,)).fetchone()
+        if not fee or fee['status'] != 2:
+            raise HTTPException(409, 'Refresh and select an approved record.')
+    path = DATA / 'hanifa-hi.mp3'
+    if not path.is_file() or not path.stat().st_size:
+        raise HTTPException(404, 'The ElevenLabs recording has not been installed yet.')
+    return FileResponse(path, media_type='audio/mpeg')
+
 def user(db, request):
     token = request.cookies.get('desk','')
     row = db.execute('SELECT login,role FROM sessions JOIN users USING(login) WHERE token=? AND expires>?',

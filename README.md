@@ -37,8 +37,20 @@ Run tests with `python -m pip install httpx==0.28.1` and `make test`. JavaScript
 
 - Both roles can read the school register, enter whole rupees, attach a photo and resubmit edits. Any edit returns the fee to review. Reviewers can approve, return with a reason, or record full payment. Paid entries are final in this version.
 - Outstanding includes every unpaid record, even those awaiting correction. Overdue includes only approved unpaid fees due before today in India. Refresh to see changes by other users. Stale edits are rejected.
-- Choose Reminder on an approved record to copy an English, Hindi or Gujarati message for WhatsApp. Listen uses browser speech synthesis and available device voices. Voice processing may use an external service. No automatic WhatsApp delivery, outbound phone calls, payment processing or OCR is connected.
+- Choose Reminder on an approved record to copy an English, Hindi or Gujarati message for WhatsApp. The voice panel uses a separate fixed Hindi recording. No automatic WhatsApp delivery, outbound phone calls, payment processing or OCR is connected.
 - Use fictional records during evaluation. The default database is data/desk.sqlite or the FEE_DATA directory. Keep the database and backups private and outside Git. The events table logs the user, fee ID, status and UTC time of each change.
+
+## Reusable ElevenLabs voice
+
+The preferred voice is Shivani. See greeting.json for the exact Hindi greeting, voice ID and model. The recording has not been included. No automatic synthesis, per-play API calls or browser voice fallback occur. No student data goes to ElevenLabs. The player always uses the installed MP3, so verify the voice and pronunciation before use.
+
+Save the reviewed ElevenLabs audio as hanifa-hi.mp3 inside FEE_DATA (default data/) on the running server. For Docker, put the file in the current directory and run:
+
+```sh
+docker run --rm -v hanifa-data:/store -v "$PWD/hanifa-hi.mp3:/tmp/voice.mp3:ro" hanifa-desk cp /tmp/voice.mp3 /store/hanifa-hi.mp3
+```
+
+Open an approved record and select Play school recording. Each new request checks that the fee is still approved. A missing file displays a setup message. Retain the data volume and a backup of the recording when updating the app.
 
 ## Hosting
 
