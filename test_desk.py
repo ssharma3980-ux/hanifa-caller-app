@@ -54,17 +54,45 @@ class Desk(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],5)
 
     def test_voice(self):
-        self.assertEqual(self.s.get('/voice').json()['voice_id'],'u85ZUJcrmMUUrog2JcvZ')
+        import io, wave
+        from unittest.mock import patch
+        self.assertEqual(set(self.s.get('/voice').json()),{'hi','gu','en'})
         self.s.post('/fees',json=self.record).raise_for_status()
         self.assertEqual(self.s.get('/voice/1').status_code,409)
+        self.assertEqual(self.s.get('/voice/0').status_code,403)
         self.r.post('/fees',json=dict(id=1,revision=1,status=2)).raise_for_status()
-        self.assertEqual(self.s.get('/voice/1').status_code,404)
-        (server.DATA/'hanifa-hi.mp3').write_bytes(b'ID3-test-fixture')
-        response=self.s.get('/voice/1')
-        self.assertEqual(response.headers['content-type'],'audio/mpeg')
-        self.assertEqual(response.content,b'ID3-test-fixture')
+        with io.BytesIO() as buf:
+            with wave.open(buf,'wb') as wav:
+                wav.setparams((1,2,16000,0,'NONE',''))
+                wav.writeframes(b'\x01\x00'*24000)
+            raw=buf.getvalue()
+        upload=dict(format='wav',audio=base64.b64encode(raw).decode())
+        with patch('voices.synthesize',return_value=raw) as synth:
+            for _ in range(2):
+                self.s.get('/voice/1?lang=hi').raise_for_status()
+            synth.assert_called_once_with('hi')
+        self.assertEqual(self.s.post('/recording/en',json=upload).status_code,403)
+        self.assertEqual(self.r.post('/recording/xx',json=upload).status_code,400)
+        for code in ['hi','gu','en']:
+            self.r.post('/recording/'+code,json=upload).raise_for_status()
+            audio=self.s.get('/voice/1?lang='+code)
+            self.assertEqual(audio.headers['content-type'],'audio/mpeg')
+            self.assertGreater(len(audio.content),5000)
+            self.assertEqual(self.r.get('/voice/0?lang='+code).content,audio.content)
+            self.assertEqual(self.r.post('/recording/'+code,json=dict(format='wav',audio='AAAA')).status_code,400)
+            self.assertEqual(self.r.get('/voice/0?lang='+code).content,audio.content)
         self.r.post('/fees',json=dict(id=1,revision=2,status=4)).raise_for_status()
         self.assertEqual(self.s.get('/voice/1').status_code,409)
+
+    def test_phone(self):
+        for invalid in ['tel:123','+911234567890;123','*111#','+1',12]:
+            self.assertEqual(self.s.post('/fees',json=dict(self.record,phone=invalid)).status_code,400)
+        self.s.post('/fees',json=dict(self.record,phone='+12025550123')).raise_for_status()
+        self.assertEqual(self.r.get('/fees').json()['records'][0]['phone'],'+12025550123')
+        self.r.post('/fees',json=dict(id=1,revision=1,status=2)).raise_for_status()
+        self.s.post('/fees',json=dict(self.record,id=1,revision=2,phone='+12025550124')).raise_for_status()
+        row=self.r.get('/fees').json()['records'][0]
+        self.assertEqual((row['phone'],row['status']),('+12025550124',1))
 
     def test_invalid(self):
         for change in [dict(amount=-5),dict(date='bad'),dict(photo='bad'),dict(name=' ')]:

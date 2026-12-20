@@ -1,3 +1,5 @@
+import re
+import subprocess, voices
 import base64, ctypes as c, datetime as dt, getpass, hashlib, io, os, secrets, sqlite3, sys, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,12 +30,15 @@ SCHEMA="""
     CREATE TABLE IF NOT EXISTS users(login TEXT PRIMARY KEY, salt BLOB, digest BLOB, role TEXT);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, login TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS fees(id INTEGER PRIMARY KEY,name TEXT,grade TEXT,amount INTEGER,
-      date TEXT,photo BLOB,status INTEGER,reason TEXT,revision INTEGER);
+      date TEXT,photo BLOB,status INTEGER,reason TEXT,revision INTEGER,phone TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS events(fee INTEGER, login TEXT, action INTEGER,
       at TEXT DEFAULT CURRENT_TIMESTAMP);
     """
 with database() as db:
     db.executescript(SCHEMA)
+    if "phone" not in [row[1] for row in db.execute("PRAGMA table_info(fees)")]:
+        db.execute("ALTER TABLE fees ADD COLUMN phone TEXT NOT NULL DEFAULT ''")
+
 
 def digest(password, salt):
     return hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
@@ -57,7 +62,7 @@ async def protect(request: Request, call_next):
     response = await call_next(request)
     response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
         'Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
-        'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+        'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
     return response
 
 @app.get('/')
@@ -72,19 +77,48 @@ def script():
 def greeting(request: Request):
     with database() as db:
         user(db, request)
-    return FileResponse(ROOT/'greeting.json', media_type='application/json')
+    return {code:dict(prompt=script, source=voices.source(DATA,code))
+            for code,script in voices.SCRIPTS.items()}
+
 
 @app.get('/voice/{key}')
-def recording(key: int, request: Request):
+def recording(key: int, request: Request, lang: str='hi'):
     with database() as db:
-        user(db, request)
-        fee = db.execute('SELECT status FROM fees WHERE id=?', (key,)).fetchone()
-        if not fee or fee['status'] != 2:
-            raise HTTPException(409, 'Refresh and select an approved record.')
-    path = DATA / 'hanifa-hi.mp3'
-    if not path.is_file() or not path.stat().st_size:
-        raise HTTPException(404, 'The ElevenLabs recording has not been installed yet.')
-    return FileResponse(path, media_type='audio/mpeg')
+        actor=user(db, request)
+        if key==0:
+            if actor['role']!='reviewer':
+                raise HTTPException(403,'Reviewer access required.')
+        else:
+            fee=db.execute('SELECT status FROM fees WHERE id=?',(key,)).fetchone()
+            if not fee or fee['status']!=2:
+                raise HTTPException(409,'Select an approved record.')
+    try:
+        audio=voices.read_voice(DATA,lang)
+    except ValueError as e:
+        raise HTTPException(400,str(e))
+    except (OSError,subprocess.SubprocessError):
+        raise HTTPException(503,'Voice unavailable. Ask a reviewer to install a recording or check the local speech tools.')
+    return Response(audio,media_type='audio/mpeg')
+
+
+@app.post('/recording/{lang}')
+def upload_voice(lang: str, body: dict, request: Request):
+    with database() as db:
+        actor=user(db,request)
+        if actor['role']!='reviewer':
+            raise HTTPException(403,'Reviewer access required.')
+    try:
+        custom,_=voices.paths(DATA,lang)
+        raw=base64.b64decode(body.get('audio',''),validate=True)
+        audio=voices.encode(raw,body.get('format'))
+    except (ValueError,TypeError,subprocess.SubprocessError):
+        raise HTTPException(400,'Use a valid 1–60 second MP3 or WAV under 2.9 MB.')
+    except OSError:
+        raise HTTPException(503,'Audio conversion unavailable. Check FFmpeg.')
+    with voices.LOCK:
+        voices.write_file(custom,audio)
+    return {'saved':lang}
+
 
 def user(db, request):
     token = request.cookies.get('desk','')
@@ -121,7 +155,7 @@ def logout(request:Request):
 def fees(request:Request):
     with database() as db:
         actor=user(db,request)
-        rows=[dict(r) for r in db.execute('SELECT id,name,grade,amount,date,status,reason,revision,photo IS NOT NULL AS attached FROM fees ORDER BY id DESC')]
+        rows=[dict(r) for r in db.execute('SELECT id,name,grade,phone,amount,date,status,reason,revision,photo IS NOT NULL AS attached FROM fees ORDER BY id DESC')]
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date().isoformat()
     data=(c.c_int64*(3*len(rows)))(*(v for r in rows for v in (r['amount'],r['status'],r['date']<today)))
     totals=(c.c_int64*5)()
@@ -186,11 +220,14 @@ def save(body:dict,request:Request):
             if type(amount)!=int or not 1<=amount<=9999999:
                 raise HTTPException(400,'Invalid amount.')
             slip=old['photo'] if old and body.get('keepPhoto') else image(body.get('photo'))
-            args=(name,grade,amount,date,slip)
+            phone=body.get('phone','')
+            if not isinstance(phone,str) or (phone and not re.fullmatch(r'\+[1-9][0-9]{7,14}',phone)):
+                raise HTTPException(400,'Invalid parent phone number.')
+            args=(name,grade,amount,date,slip,phone)
             if key:
-                db.execute("UPDATE fees SET name=?,grade=?,amount=?,date=?,photo=?,status=1,reason='',revision=revision+1 WHERE id=?",args+(key,))
+                db.execute("UPDATE fees SET name=?,grade=?,amount=?,date=?,photo=?,phone=?,status=1,reason='',revision=revision+1 WHERE id=?",args+(key,))
             else:
-                key=db.execute("INSERT INTO fees VALUES(NULL,?,?,?,?,?,1,'',1)",args).lastrowid
+                key=db.execute("INSERT INTO fees(name,grade,amount,date,photo,phone,status,reason,revision) VALUES(?,?,?,?,?,?,1,'',1)",args).lastrowid
         else:
             reason=field(body,'reason',500) if action==3 else ''
             db.execute('UPDATE fees SET status=?,reason=?,revision=revision+1 WHERE id=?',(action,reason,key))
