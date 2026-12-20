@@ -4,6 +4,20 @@
 
 A single-school fee register. Python 3.12 with FastAPI and SQLite stores accounts, fees, fee slip photos and a status history. The JavaScript browser interface uses an embedded C++17 library on the server for dashboard totals. The database starts empty. No passwords or student records are included.
 
+## Android direct calls
+
+The standalone Android companion in [android](android) runs on Android 8 or later. It can be used without the server. Open Hanifa Caller, choose a phone contact or type one number, check the displayed destination and tap **Call parent**. Grant Phone permission if asked. The system may prompt for the SIM. You speak directly on the cellular call. Carrier rates apply. Set the outgoing SIM in Android settings if needed. You cannot enter an arbitrary caller ID.
+
+On Android Chrome, **Open Hanifa Caller** from Quick dial or an approved parent number passes just that number to the installed app. The link only prefills the number. Use **Dial** for the ordinary system dialer, including when the companion is missing. No automatic calls on launch, background dialing, recording, or playback into the call. The companion requests no Internet or full contact-list permission. Calling can create an entry in Android's phone history.
+
+To build locally, use JDK 17, Android SDK platform 35, Android build tools and Gradle 8.9. Set ANDROID_HOME to your SDK directory and run:
+
+```sh
+gradle -p android :app:assembleDebug
+```
+
+The test build is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Verify on a test device with a consenting recipient before school use. A distribution build needs a separate signing setup.
+
 ## Run locally using Docker
 
 From the extracted folder, run these commands in a terminal. Choose a password of at least 12 characters when prompted. Keep the volume for future runs.

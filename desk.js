@@ -105,10 +105,14 @@ async function pickNumber(){
 }
 function dial(number){
   const n=normalized(number);
-  return n?`<a class="dial" href="tel:${n}" aria-label="Dial ${n}">☎ Dial ${n}</a>`:''
+  if(!n)return '';
+  const link=`<a class="dial" href="tel:${n}" aria-label="Dial ${n}">☎ Dial ${n}</a>`;
+  if(!/Android/i.test(navigator.userAgent||''))return link;
+  const uri=`intent://number/${n}#Intent;scheme=hanifacaller;package=in.hanifa.caller;end`;
+  return link+` <a class="dial" style="background:#19475a" href="${uri}" aria-label="Open Hanifa Caller for ${n}">Open Hanifa Caller</a>`;
 }
 function quickDial(){
-  modal('Quick dial',phoneInput()+'<div id=dialNow class=row></div><p>Opens your phone dialer. This number is not saved to the fee register. Audio is not sent into the call.</p>')
+  modal('Quick dial',phoneInput()+'<div id=dialNow class=row></div><p>Dial opens your phone app. On Android, choose Open Hanifa Caller if installed, then tap Call parent to speak directly. Quick dial does not save this number.</p>')
 }
 let audioURL,requestId=0;
 function stopVoice(){
