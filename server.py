@@ -1,0 +1,185 @@
+import base64, ctypes as c, datetime as dt, getpass, hashlib, io, os, secrets, sqlite3, sys, time
+from contextlib import contextmanager
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("FEE_DATA", ROOT / "data"))
+DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+os.umask(0o077)
+native = c.CDLL(str(ROOT / "totals.so")).summarize
+native.argtypes = [c.POINTER(c.c_int64), c.c_size_t, c.POINTER(c.c_int64)]
+native.restype = None
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+@contextmanager
+def database():
+    db = sqlite3.connect(DATA / "desk.sqlite", timeout=10)
+    db.row_factory = sqlite3.Row
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+SCHEMA="""
+    CREATE TABLE IF NOT EXISTS users(login TEXT PRIMARY KEY, salt BLOB, digest BLOB, role TEXT);
+    CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, login TEXT, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS fees(id INTEGER PRIMARY KEY,name TEXT,grade TEXT,amount INTEGER,
+      date TEXT,photo BLOB,status INTEGER,reason TEXT,revision INTEGER);
+    CREATE TABLE IF NOT EXISTS events(fee INTEGER, login TEXT, action INTEGER,
+      at TEXT DEFAULT CURRENT_TIMESTAMP);
+    """
+with database() as db:
+    db.executescript(SCHEMA)
+
+def digest(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=16384, r=8, p=1, dklen=32)
+
+def account(login, role, password):
+    if role not in ('staff','reviewer') or not login.strip() or len(password)<12:
+        raise ValueError('Specify a login, staff or reviewer, and a password of 12+ characters.')
+    salt = secrets.token_bytes(16)
+    with database() as db:
+        db.execute('INSERT OR REPLACE INTO users VALUES(?,?,?,?)',
+                   (login.strip(), salt, digest(password,salt), role))
+        db.execute('DELETE FROM sessions WHERE login=?',(login.strip(),))
+
+@app.middleware('http')
+async def protect(request: Request, call_next):
+    if request.method == 'POST':
+        if request.headers.get('x-fee-desk')!='1' or request.headers.get('sec-fetch-site','same-origin')!='same-origin':
+            return Response(status_code=403)
+        if not request.headers.get('content-length','').isdigit() or int(request.headers['content-length'])>4000000:
+            return Response(status_code=413)
+    response = await call_next(request)
+    response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+        'Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
+        'Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
+    return response
+
+@app.get('/')
+def home():
+    return FileResponse(ROOT/'index.html')
+
+@app.get('/desk.js')
+def script():
+    return FileResponse(ROOT/'desk.js',media_type='text/javascript')
+
+def user(db, request):
+    token = request.cookies.get('desk','')
+    row = db.execute('SELECT login,role FROM sessions JOIN users USING(login) WHERE token=? AND expires>?',
+                     (token,time.time())).fetchone()
+    if not row:
+        raise HTTPException(401,'Sign in to continue.')
+    return row
+
+@app.post('/login')
+def login(body:dict):
+    with database() as db:
+        row = db.execute('SELECT * FROM users WHERE login=?',(str(body.get('login','')).strip(),)).fetchone()
+        check = digest(str(body.get('password','')),row['salt'] if row else bytes(16))
+        if not row or not secrets.compare_digest(row['digest'],check):
+            raise HTTPException(401,'Check your username and password.')
+        token = secrets.token_urlsafe(32)
+        db.execute('DELETE FROM sessions WHERE expires<=?',(time.time(),))
+        db.execute('INSERT INTO sessions VALUES(?,?,?)',(token,row['login'],time.time()+28800))
+        response = JSONResponse({})
+        response.set_cookie('desk',token,httponly=True,samesite='strict',max_age=28800,
+                            secure=os.getenv('HTTPS_ONLY')=='1')
+        return response
+
+@app.post('/logout')
+def logout(request:Request):
+    with database() as db:
+        db.execute('DELETE FROM sessions WHERE token=?',(request.cookies.get('desk',''),))
+    response=JSONResponse({})
+    response.delete_cookie('desk')
+    return response
+
+@app.get('/fees')
+def fees(request:Request):
+    with database() as db:
+        actor=user(db,request)
+        rows=[dict(r) for r in db.execute('SELECT id,name,grade,amount,date,status,reason,revision,photo IS NOT NULL AS attached FROM fees ORDER BY id DESC')]
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date().isoformat()
+    data=(c.c_int64*(3*len(rows)))(*(v for r in rows for v in (r['amount'],r['status'],r['date']<today)))
+    totals=(c.c_int64*5)()
+    native(data,len(rows),totals)
+    for r in rows:
+        r['photo']=f"/photo/{r['id']}?v={r['revision']}" if r.pop('attached') else ''
+    return dict(actor=dict(actor),records=rows,totals=list(totals))
+
+@app.get('/photo/{key}')
+def photo(key:int,request:Request):
+    with database() as db:
+        user(db,request)
+        row=db.execute('SELECT photo FROM fees WHERE id=?',(key,)).fetchone()
+        if not row or not row[0]:
+            raise HTTPException(404)
+        return Response(row[0],media_type='image/jpeg')
+
+def image(value):
+    if not value:
+        return None
+    try:
+        raw=base64.b64decode(value.removeprefix('data:image/jpeg;base64,'),validate=True)
+        with Image.open(io.BytesIO(raw),formats=['JPEG']) as im:
+            if max(im.size)>1600:
+                raise ValueError()
+            out=io.BytesIO()
+            im.convert('RGB').save(out,'JPEG',quality=88)
+            return out.getvalue()
+    except (ValueError,AttributeError,TypeError,OSError,Image.DecompressionBombError):
+        raise HTTPException(400,'Invalid photo. Select a smaller image.')
+
+def field(body,key,limit):
+    value=body.get(key)
+    if not isinstance(value,str) or not 0<len(value.strip())<=limit:
+        raise HTTPException(400,'Check '+key)
+    return value.strip()
+
+@app.post('/fees')
+def save(body:dict,request:Request):
+    with database() as db:
+        db.execute('BEGIN IMMEDIATE')
+        actor=user(db,request)
+        key=body.get('id',0)
+        action=body.get('status')
+        if type(key)!=int or not 0<=key<2**63 or type(action)!=int:
+            raise HTTPException(400)
+        old=db.execute('SELECT * FROM fees WHERE id=?',(key,)).fetchone()
+        if key and (not old or old['revision']!=body.get('revision')):
+            raise HTTPException(409,'Record changed. Refresh and try again.')
+        if action not in {0:[1],1:[2,3],2:[1,4],3:[1],4:[]}[old['status'] if old else 0]:
+            raise HTTPException(409,'Invalid status change.')
+        if action!=1 and actor['role']!='reviewer':
+            raise HTTPException(403,'Reviewer access required.')
+        if action==1:
+            name,grade,date=field(body,'name',60),field(body,'grade',12),field(body,'date',10)
+            amount=body.get('amount')
+            try:
+                if not 2000<=dt.date.fromisoformat(date).year<=2100 or len(date)!=10 or date!=dt.date.fromisoformat(date).isoformat():
+                    raise ValueError()
+            except ValueError:
+                raise HTTPException(400,'Invalid date.')
+            if type(amount)!=int or not 1<=amount<=9999999:
+                raise HTTPException(400,'Invalid amount.')
+            slip=old['photo'] if old and body.get('keepPhoto') else image(body.get('photo'))
+            args=(name,grade,amount,date,slip)
+            if key:
+                db.execute("UPDATE fees SET name=?,grade=?,amount=?,date=?,photo=?,status=1,reason='',revision=revision+1 WHERE id=?",args+(key,))
+            else:
+                key=db.execute("INSERT INTO fees VALUES(NULL,?,?,?,?,?,1,'',1)",args).lastrowid
+        else:
+            reason=field(body,'reason',500) if action==3 else ''
+            db.execute('UPDATE fees SET status=?,reason=?,revision=revision+1 WHERE id=?',(action,reason,key))
+        db.execute('INSERT INTO events(fee,login,action) VALUES(?,?,?)',(key,actor['login'],action))
+        return {'id':key}
+
+if __name__=='__main__':
+    if len(sys.argv)!=3:
+        sys.exit('python server.py USERNAME staff|reviewer')
+    account(sys.argv[1],sys.argv[2],getpass.getpass('New password (12+ characters): '))
