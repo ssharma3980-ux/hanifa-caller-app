@@ -81,6 +81,7 @@ public final class MainActivity extends Activity {
         });
         setContentView(scroll);
         label("HANIFA SCHOOL   /   BORSAD", 14, GREEN);
+        button("Fee register  ·  Scan photo or PDF",false,v -> startActivity(new Intent(this,Register.class)));
         label("Call a parent", 32, DARK);
         label("Choose a contact or enter one number. Check the number before calling.", 16, DARK);
         input = new EditText(this);

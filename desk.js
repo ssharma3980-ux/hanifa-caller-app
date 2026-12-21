@@ -144,7 +144,7 @@ function dial(number){
   if(!n)return '';
   const link=`<a class="dial" href="tel:${n}" aria-label="Dial ${n}">☎ Dial ${n}</a>`;
   if(!/Android/i.test(navigator.userAgent||''))return link;
-  const uri=`intent://number/${n}#Intent;scheme=hanifacaller;package=in.hanifa.caller;end`;
+  const uri=`intent://number/${n}#Intent;scheme=hanifacaller;package=in.hanifa.feedesk;end`;
   return link+` <a class="dial" style="background:#19475a" href="${uri}" aria-label="Open Hanifa Caller for ${n}">Open Hanifa Caller</a>`;
 }
 function quickDial(){

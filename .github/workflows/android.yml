@@ -21,8 +21,9 @@ jobs:
           gradle-version: '8.9'
       - name: Check numbers without dialing
         run: |
-          javac -d /tmp/numbers android/app/src/main/java/in/hanifa/caller/Phone.java android/CheckPhone.java
+          javac -d /tmp/numbers android/app/src/main/java/in/hanifa/caller/Phone.java android/app/src/main/java/in/hanifa/caller/FeeRow.java android/CheckPhone.java android/CheckRow.java
           java -cp /tmp/numbers in.hanifa.caller.CheckPhone
+          java -cp /tmp/numbers in.hanifa.caller.CheckRow
       - name: Build debug APK
         run: gradle -p android --no-daemon :app:assembleDebug
       - uses: actions/upload-artifact@v4

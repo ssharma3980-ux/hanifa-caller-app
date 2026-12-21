@@ -12,7 +12,7 @@ assert.equal(page.dial('*123#'),'');
 assert.equal(page.dial('+12025550123;12'),'');
 assert.match(page.dial('+1 (202) 555-0123'),/href="tel:\+12025550123"/);
 page.navigator.userAgent='Android';
-assert.ok(page.dial('+12025550123').includes('intent://number/+12025550123#Intent;scheme=hanifacaller;package=in.hanifa.caller;end'));
+assert.ok(page.dial('+12025550123').includes('intent://number/+12025550123#Intent;scheme=hanifacaller;package=in.hanifa.feedesk;end'));
 assert.equal(page.dial('+12025550123#Intent;end'),'');
 (async()=>{
   page.navigator.contacts.select=async fields=>{
