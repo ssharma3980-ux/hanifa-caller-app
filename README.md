@@ -4,6 +4,14 @@
 
 A single-school fee register. Python 3.12 with FastAPI and SQLite stores accounts, fees, fee slip photos and a status history. The JavaScript browser interface uses an embedded C++17 library on the server for dashboard totals. The database starts empty. No passwords or student records are included.
 
+## Android Fee Desk 2
+
+Open Fee register to enter a fee or select an upright printed image or PDF (10 pages and 15 MB maximum). The bundled Latin OCR model looks for one Indian mobile number per row. For best results use student name, class and section, phone, whole rupees, then a date in DD/MM/YYYY or YYYY-MM-DD format. A row with missing or ambiguous numbers may be skipped. Compare the count and every field against the source. No scan authorizes calls.
+
+Saved rows stay in private app storage. Use fictional data on this debug build. Local records are not encrypted by the application. Removing the app removes its local register. For optional submission enter a trusted school HTTPS origin under Connect to school server. Submit a checked row using a staff login. Only the reviewed fields are submitted. The server deduplicates repeated submissions by import key. Use the web dashboard for approval, consent, scheduling, opt-outs and payment updates. Updates on one device do not synchronize automatically. Marking paid locally does not cancel a server call.
+
+See the [two-way voice agent instructions and webhook setup](VOICEBOT.md). The deployed provider flow determines whether calls are interactive or play a greeting.
+
 ## Automatic due-date calls with Exotel
 
 The always-on Fee Desk server handles these calls independently of the Android app. Calls are **off by default**. This version connects the parent to a school-controlled Exotel flow. It does not synthesize an interactive conversation or send student information into a speech model.
@@ -36,7 +44,7 @@ One attempt is reserved per number and due date across siblings. A reservation s
 
 The standalone Android companion in [android](android) runs on Android 8 or later. It can be used without the server. Open Hanifa Caller, choose a phone contact or type one number, check the displayed destination and tap **Call parent**. Grant Phone permission if asked. The system may prompt for the SIM. You speak directly on the cellular call. Carrier rates apply. Set the outgoing SIM in Android settings if needed. You cannot enter an arbitrary caller ID.
 
-On Android Chrome, **Open Hanifa Caller** from Quick dial or an approved parent number passes just that number to the installed app. The link only prefills the number. Use **Dial** for the ordinary system dialer, including when the companion is missing. No automatic calls on launch, background dialing, recording, or playback into the call. The companion requests no Internet or full contact-list permission. Calling can create an entry in Android's phone history.
+On Android Chrome, **Open Hanifa Caller** from Quick dial or an approved parent number passes just that number to the installed app. The link only prefills the number. Use **Dial** for the ordinary system dialer, including when the companion is missing. No automatic calls on launch, background dialing, recording, or playback into the call. The app uses Internet permission for optional server access and uses the system contact picker. Calling can create an entry in Android's phone history.
 
 To build locally, use JDK 17, Android SDK platform 35, Android build tools and Gradle 8.9. Set ANDROID_HOME to your SDK directory and run:
 

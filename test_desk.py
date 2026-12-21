@@ -5,6 +5,38 @@ from pathlib import Path
 import server
 
 class Desk(unittest.TestCase):
+    def test_android_repeat(self):
+        row=dict(self.record,importKey='fee-11111111-2222-3333-4444-555555555555')
+        for _ in range(2):
+            self.assertEqual(self.s.post('/fees',json=row).json(),{'id':1})
+        self.assertEqual(len(self.s.get('/fees').json()['records']),1)
+
+    def test_conversation(self):
+        from unittest.mock import patch
+        plan=self.plan()
+        with server.database() as db:
+            db.execute("INSERT INTO call_attempts VALUES('+919000000001','2030-01-10',1,'hi','Submitted','call1',CURRENT_TIMESTAMP)")
+        client=TestClient(server.app)
+        event={'metadata':{'call_sid':'call1'},'session_state':'session_end','events':[
+            {'event_type':'outcome','event_data':{'label':'payment_reported'}}]}
+        with patch.dict(os.environ,{'EXOTEL_WEBHOOK_SECRET':'x'*40}):
+            self.assertEqual(client.post('/exotel/events',json=event).status_code,403)
+            client.headers['Authorization']='Bearer '+'x'*40
+            client.post('/exotel/events',json=event).raise_for_status()
+            row=self.s.get('/fees').json()['records'][0]
+            self.assertEqual(row['outcome'],'payment_reported')
+            self.assertEqual(row['status'],2)
+            event['events'][0]['event_data']['label']='opt_out'
+            for _ in range(2):
+                client.post('/exotel/events',json=event).raise_for_status()
+            event['events']=[]
+            client.post('/exotel/events',json=event).raise_for_status()
+            row=self.s.get('/fees').json()['records'][0]
+            self.assertEqual(row['outcome'],'opt_out')
+            self.assertTrue(row['blocked'])
+            event['metadata']['call_sid']='other'
+            self.assertEqual(client.post('/exotel/events',json=event).status_code,409)
+
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

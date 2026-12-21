@@ -53,7 +53,8 @@ $('photo').onchange=async e=>{let f=e.target.files[0];if(!f)return;save.disabled
 $('form').onsubmit=e=>{e.preventDefault();if(save.disabled)return;let f=new FormData(e.target),data={phone:normalized($('phone').value),name:f.get('student').trim(),grade:f.get('grade').trim(),amount:+f.get('amount'),date:f.get('date'),photo,status:1};commit({...data,id:r.id,revision:r.revision,keepPhoto:!!photo&&photo===r.photo})}}
 function change(i,status){let r=records[i];if(status===3){let reason=prompt('What needs correcting?');if(!reason?.trim())return;r.reason=reason.trim()}if(status===4&&!confirm('Mark this fee as paid and stop reminders?'))return;commit({id:r.id,revision:r.revision,status,reason:r.reason})}
 function callLabel(r){
-  if(r.blocked)return 'Parent opted out';
+  if(r.outcome)return 'Voice result · '+r.outcome.replaceAll('_',' ')+(r.blocked?' · Blocked':'');
+  if(r.blocked)return 'Calls blocked';
   if(r.attempt)return 'Number on due date · '+r.attempt;
   if(!r.plan)return 'Off';
   const time=new Date().toLocaleString('sv-SE',{timeZone:'Asia/Kolkata'});

@@ -42,6 +42,9 @@ def database():
         db.close()
 
 SCHEMA="""
+    CREATE TABLE IF NOT EXISTS voice_results(sid TEXT PRIMARY KEY, code TEXT, priority INTEGER);
+    CREATE TABLE IF NOT EXISTS imports(import_key TEXT PRIMARY KEY, fee INTEGER);
+
     CREATE TABLE IF NOT EXISTS users(login TEXT PRIMARY KEY, salt BLOB, digest BLOB, role TEXT);
     CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, login TEXT, expires INTEGER);
     CREATE TABLE IF NOT EXISTS fees(id INTEGER PRIMARY KEY,name TEXT,grade TEXT,amount INTEGER,
@@ -70,7 +73,7 @@ def account(login, role, password):
 @app.middleware('http')
 async def protect(request: Request, call_next):
     if request.method == 'POST':
-        if request.headers.get('x-fee-desk')!='1' or request.headers.get('sec-fetch-site','same-origin')!='same-origin':
+        if request.url.path!='/exotel/events' and (request.headers.get('x-fee-desk')!='1' or request.headers.get('sec-fetch-site','same-origin')!='same-origin'):
             return Response(status_code=403)
         if not request.headers.get('content-length','').isdigit() or int(request.headers['content-length'])>4000000:
             return Response(status_code=413)
@@ -166,6 +169,52 @@ def logout(request:Request):
     response.delete_cookie('desk')
     return response
 
+OUTCOMES={'opt_out':100,'wrong_number':90,'human_requested':80,'payment_reported':70,
+          'callback_requested':60,'payment_promised':50,'acknowledged':40,'unresolved':20,
+          'ended':10}
+
+@app.post('/exotel/events')
+def voice_event(body:dict,request:Request):
+    token=os.getenv('EXOTEL_WEBHOOK_SECRET','')
+    if len(token)<32 or not secrets.compare_digest(request.headers.get('authorization','').encode(),
+                                                  ('Bearer '+token).encode()):
+        raise HTTPException(403,'Webhook disabled or unauthorized')
+    metadata=body.get('metadata') or {}
+    if not isinstance(metadata,dict) or not isinstance(body.get('events',[]),list):
+        raise HTTPException(400,'Invalid event')
+    sid=metadata.get('call_sid') or body.get('external_id')
+    if not isinstance(sid,str) or not re.fullmatch('[A-Za-z0-9_-]{1,100}',sid):
+        raise HTTPException(400,'Missing call ID')
+    codes=[]
+    if body.get('trigger_reason')=='pre-agent-transfer':
+        codes.append('human_requested')
+    if body.get('session_state')=='session_end':
+        codes.append('ended')
+    for event in body.get('events',[]):
+        if not isinstance(event,dict) or event.get('event_type') not in ('outcome','intent'):
+            continue
+        info=event.get('event_data') or {}
+        if not isinstance(info,dict):
+            continue
+        for key in ('outcome','intent','value','label','name'):
+            value=info.get(key)
+            if isinstance(value,str) and value.strip().lower() in OUTCOMES:
+                codes.append(value.strip().lower())
+    with database() as db:
+        db.execute('BEGIN IMMEDIATE')
+        attempt=db.execute("SELECT phone FROM call_attempts WHERE sid=? AND sid!=''",(sid,)).fetchone()
+        if not attempt:
+            raise HTTPException(409,'Unmatched call ID')
+        if codes:
+            code=max(codes,key=OUTCOMES.get)
+            db.execute("""INSERT INTO voice_results(sid,code,priority) VALUES(?,?,?)
+                ON CONFLICT(sid) DO UPDATE SET code=excluded.code,priority=excluded.priority
+                WHERE excluded.priority>voice_results.priority""",(sid,code,OUTCOMES[code]))
+            if code in ('opt_out','wrong_number'):
+                db.execute("INSERT OR IGNORE INTO call_blocks(phone,reviewer) VALUES(?,'Exotel voicebot')",(attempt[0],))
+                db.execute("DELETE FROM call_plans WHERE fee IN (SELECT id FROM fees WHERE phone=?)",(attempt[0],))
+    return {'http_code':200,'response':{'data':{}}}
+
 @app.post('/schedule')
 def schedule(body:dict,request:Request):
     with database() as db:
@@ -220,10 +269,11 @@ def fees(request:Request):
         actor=user(db,request)
         rows=[dict(r) for r in db.execute("""SELECT f.id,f.name,f.grade,f.phone,f.amount,f.date,f.status,f.reason,f.revision,
                f.photo IS NOT NULL AS attached,p.language AS plan,b.phone IS NOT NULL AS blocked,
-               a.state AS attempt FROM fees f
+               a.state AS attempt,v.code AS outcome FROM fees f
                LEFT JOIN call_plans p ON p.fee=f.id AND p.revision=f.revision
                LEFT JOIN call_blocks b ON b.phone=f.phone
                LEFT JOIN call_attempts a ON a.phone=f.phone AND a.due=f.date
+               LEFT JOIN voice_results v ON v.sid=a.sid AND a.fee=f.id
                ORDER BY f.id DESC""")]
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date().isoformat()
     data=(c.c_int64*(3*len(rows)))(*(v for r in rows for v in (r['amount'],r['status'],r['date']<today)))
@@ -292,11 +342,20 @@ def save(body:dict,request:Request):
             phone=body.get('phone','')
             if not isinstance(phone,str) or (phone and not re.fullmatch(r'\+[1-9][0-9]{7,14}',phone)):
                 raise HTTPException(400,'Invalid parent phone number.')
+            imported=body.get('importKey')
+            if imported is not None:
+                if key or not isinstance(imported,str) or not re.fullmatch('fee-[0-9a-f-]{36}',imported):
+                    raise HTTPException(400,'Invalid import')
+                previous=db.execute('SELECT fee FROM imports WHERE import_key=?',(imported,)).fetchone()
+                if previous:
+                    return {'id':previous[0]}
             args=(name,grade,amount,date,slip,phone)
             if key:
                 db.execute("UPDATE fees SET name=?,grade=?,amount=?,date=?,photo=?,phone=?,status=1,reason='',revision=revision+1 WHERE id=?",args+(key,))
             else:
                 key=db.execute("INSERT INTO fees(name,grade,amount,date,photo,phone,status,reason,revision) VALUES(?,?,?,?,?,?,1,'',1)",args).lastrowid
+                if imported:
+                    db.execute('INSERT INTO imports VALUES(?,?)',(imported,key))
         else:
             reason=field(body,'reason',500) if action==3 else ''
             db.execute('UPDATE fees SET status=?,reason=?,revision=revision+1 WHERE id=?',(action,reason,key))
