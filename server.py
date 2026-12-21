@@ -1,3 +1,5 @@
+import due_calls, threading
+from contextlib import asynccontextmanager
 import re
 import subprocess, voices
 import base64, ctypes as c, datetime as dt, getpass, hashlib, io, os, secrets, sqlite3, sys, time
@@ -14,7 +16,20 @@ os.umask(0o077)
 native = c.CDLL(str(ROOT / "totals.so")).summarize
 native.argtypes = [c.POINTER(c.c_int64), c.c_size_t, c.POINTER(c.c_int64)]
 native.restype = None
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(app):
+    stop=threading.Event()
+    worker=threading.Thread(target=due_calls.worker,args=(database,stop),daemon=True)
+    if os.environ.get('DUE_CALLS')=='live':
+        worker.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        if worker.is_alive():
+            worker.join(timeout=10)
+
+app = FastAPI(lifespan=lifespan,docs_url=None, redoc_url=None, openapi_url=None)
 
 @contextmanager
 def database():
@@ -33,7 +48,7 @@ SCHEMA="""
       date TEXT,photo BLOB,status INTEGER,reason TEXT,revision INTEGER,phone TEXT NOT NULL DEFAULT '');
     CREATE TABLE IF NOT EXISTS events(fee INTEGER, login TEXT, action INTEGER,
       at TEXT DEFAULT CURRENT_TIMESTAMP);
-    """
+    """ + due_calls.SCHEMA
 with database() as db:
     db.executescript(SCHEMA)
     if "phone" not in [row[1] for row in db.execute("PRAGMA table_info(fees)")]:
@@ -151,18 +166,72 @@ def logout(request:Request):
     response.delete_cookie('desk')
     return response
 
+@app.post('/schedule')
+def schedule(body:dict,request:Request):
+    with database() as db:
+        db.execute('BEGIN IMMEDIATE')
+        actor=user(db,request)
+        if actor['role']!='reviewer':
+            raise HTTPException(403,'Reviewer required.')
+        key=body.get('id')
+        if type(key)!=int or not 0<key<2**63:
+            raise HTTPException(400,'Invalid record.')
+        row=db.execute('SELECT * FROM fees WHERE id=?',(key,)).fetchone()
+        if not row or row['revision']!=body.get('revision'):
+            raise HTTPException(409,'Record changed. Refresh first.')
+        phone=row['phone']
+        if not due_calls.MOBILE.fullmatch(phone):
+            raise HTTPException(400,'An Indian mobile number is required.')
+        action=body.get('action')
+        reviewer=actor['login']
+        reference=''
+        if action=='block':
+            db.execute('INSERT OR REPLACE INTO call_blocks(phone,reviewer) VALUES(?,?)',(phone,reviewer))
+            db.execute('DELETE FROM call_plans WHERE fee IN (SELECT id FROM fees WHERE phone=?)',(phone,))
+        elif action=='cancel':
+            db.execute('DELETE FROM call_plans WHERE fee=?',(key,))
+        elif action=='enable':
+            if row['status']!=2 or body.get('consent') is not True:
+                raise HTTPException(400,'Confirm parent consent on an approved fee.')
+            reference=field(body,'reference',100)
+            language=body.get('language')
+            if language not in ('hi','gu','en'):
+                raise HTTPException(400,'Choose a supported language.')
+            current=due_calls.now()
+            today=current.date().isoformat()
+            if row['date']<today or (row['date']==today and current.hour>=17):
+                raise HTTPException(409,'The due-date call window has closed.')
+            if db.execute('SELECT 1 FROM call_blocks WHERE phone=?',(phone,)).fetchone():
+                raise HTTPException(409,'Parent opted out. Calls blocked.')
+            if db.execute('SELECT 1 FROM call_attempts WHERE phone=? AND due=?',(phone,row['date'])).fetchone():
+                raise HTTPException(409,'Already handled for this number and date.')
+            db.execute('INSERT OR REPLACE INTO call_plans(fee,revision,language,reviewer,consent_ref) VALUES(?,?,?,?,?)',
+                       (key,row['revision'],language,reviewer,reference))
+        else:
+            raise HTTPException(400,'Unknown action.')
+        db.execute('INSERT INTO call_history(fee,revision,reviewer,action,consent_ref) VALUES(?,?,?,?,?)',
+                   (key,row['revision'],reviewer,action,reference))
+    return {'saved':True}
+
+
 @app.get('/fees')
 def fees(request:Request):
     with database() as db:
         actor=user(db,request)
-        rows=[dict(r) for r in db.execute('SELECT id,name,grade,phone,amount,date,status,reason,revision,photo IS NOT NULL AS attached FROM fees ORDER BY id DESC')]
+        rows=[dict(r) for r in db.execute("""SELECT f.id,f.name,f.grade,f.phone,f.amount,f.date,f.status,f.reason,f.revision,
+               f.photo IS NOT NULL AS attached,p.language AS plan,b.phone IS NOT NULL AS blocked,
+               a.state AS attempt FROM fees f
+               LEFT JOIN call_plans p ON p.fee=f.id AND p.revision=f.revision
+               LEFT JOIN call_blocks b ON b.phone=f.phone
+               LEFT JOIN call_attempts a ON a.phone=f.phone AND a.due=f.date
+               ORDER BY f.id DESC""")]
     today=dt.datetime.now(dt.timezone(dt.timedelta(hours=5,minutes=30))).date().isoformat()
     data=(c.c_int64*(3*len(rows)))(*(v for r in rows for v in (r['amount'],r['status'],r['date']<today)))
     totals=(c.c_int64*5)()
     native(data,len(rows),totals)
     for r in rows:
         r['photo']=f"/photo/{r['id']}?v={r['revision']}" if r.pop('attached') else ''
-    return dict(actor=dict(actor),records=rows,totals=list(totals))
+    return dict(actor=dict(actor),records=rows,totals=list(totals),calling=[l for l in ('hi','gu','en') if due_calls.ready(l)])
 
 @app.get('/photo/{key}')
 def photo(key:int,request:Request):
@@ -231,6 +300,7 @@ def save(body:dict,request:Request):
         else:
             reason=field(body,'reason',500) if action==3 else ''
             db.execute('UPDATE fees SET status=?,reason=?,revision=revision+1 WHERE id=?',(action,reason,key))
+        db.execute('DELETE FROM call_plans WHERE fee=?',(key,))
         db.execute('INSERT INTO events(fee,login,action) VALUES(?,?,?)',(key,actor['login'],action))
         return {'id':key}
 

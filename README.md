@@ -4,6 +4,34 @@
 
 A single-school fee register. Python 3.12 with FastAPI and SQLite stores accounts, fees, fee slip photos and a status history. The JavaScript browser interface uses an embedded C++17 library on the server for dashboard totals. The database starts empty. No passwords or student records are included.
 
+## Automatic due-date calls with Exotel
+
+The always-on Fee Desk server handles these calls independently of the Android app. Calls are **off by default**. This version connects the parent to a school-controlled Exotel flow. It does not synthesize an interactive conversation or send student information into a speech model.
+
+1. Have the school confirm that its account, caller ID, call classification, hours, consent and opt-out handling are approved for this use. This adapter uses Exotel's transactional flow endpoint. Leave calls off if the provider has not approved that classification. Provider charges may apply.
+2. Configure an Exotel greeting flow for each language you use. For a natural voice, use a reviewed human or synthetic recording of the script in [greeting.json](greeting.json). Identify the automated assistant, avoid student names and fee amounts, and include an opt-out route to the school. Optionally route a keypress to a staffed accounts number. Local recordings are for preview and are not uploaded automatically. Check each flow against the actual recording before enabling.
+3. Use a separate test database and a consenting staff phone first. Set the values below in the server's private environment or Docker secrets management. Never commit credentials or parent data. Flow IDs are numeric. Omit an unconfigured language. The Mumbai region is the default.
+4. As a reviewer, open an approved record with a verified Indian mobile number, choose **Reminder**, select a language under **Due-date voice call**, enter the school's consent record reference and confirm permission. A paused plan becomes eligible when its provider settings go live. Check all pending plans before activation.
+5. Only after approval, change DUE_CALLS to live and restart the server. Run a single always-on instance with persistent storage. To pause all new calls set DUE_CALLS to off and restart. This cannot recall a request already sent.
+
+```ini
+DUE_CALLS=off
+EXOTEL_REGION=mumbai
+EXOTEL_SID=
+EXOTEL_KEY=
+EXOTEL_TOKEN=
+EXOTEL_CALLER_ID=
+EXOTEL_FLOW_HI=
+EXOTEL_FLOW_GU=
+EXOTEL_FLOW_EN=
+```
+
+The scheduler checks at least once a minute when idle and processes one eligible number at a time between 10 AM and 5 PM IST on the due date. It skips previous days, paid or edited fees, unapproved records, missing consent and blocked numbers. Editing requires fresh approval and scheduling. **Cancel scheduled call** removes one plan. **Opt out this number** cancels all pending plans for the number and blocks future scheduling. Keep the school opt-out register current.
+
+One attempt is reserved per number and due date across siblings. A reservation survives restarts and prevents automatic retries. Submitted means the provider returned a call ID, not that the parent answered. Check the Exotel dashboard against the stored provider SID for outcomes, including rejected, unconfirmed or interrupted requests. A payment or cancellation after dispatch cannot stop a call already in progress. Back up the database and avoid running duplicate copies with live credentials.
+
+[Exotel integration reference](https://docs.exotel.com/voice-apis/outbound-call-to-connect-a-customer-to-an-app)
+
 ## Android direct calls
 
 The standalone Android companion in [android](android) runs on Android 8 or later. It can be used without the server. Open Hanifa Caller, choose a phone contact or type one number, check the displayed destination and tap **Call parent**. Grant Phone permission if asked. The system may prompt for the SIM. You speak directly on the cellular call. Carrier rates apply. Set the outgoing SIM in Android settings if needed. You cannot enter an arbitrary caller ID.
@@ -51,7 +79,7 @@ Run tests with `python -m pip install httpx==0.28.1` and `make test`. JavaScript
 
 - Both roles can read the school register, enter whole rupees, attach a photo and resubmit edits. Any edit returns the fee to review. Reviewers can approve, return with a reason, or record full payment. Paid entries are final in this version.
 - Outstanding includes every unpaid record, even those awaiting correction. Overdue includes only approved unpaid fees due before today in India. Refresh to see changes by other users. Stale edits are rejected.
-- Choose Reminder on an approved record to copy an English, Hindi or Gujarati message for WhatsApp. The recording follows the selected language and uses a fixed script without student data. No automatic WhatsApp delivery, outbound phone calls, payment processing or OCR is connected.
+- Choose Reminder on an approved record to copy an English, Hindi or Gujarati message for WhatsApp. The recording follows the selected language and uses a fixed script without student data. No automatic WhatsApp delivery, payment processing or OCR is connected.
 - Use fictional records during evaluation. The default database is data/desk.sqlite or the FEE_DATA directory. Keep the database and backups private and outside Git. The events table logs the user, fee ID, status and UTC time of each change.
 
 ## Dial a parent

@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends espeak-ng ffmpe
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd -m desk && mkdir /store && chown desk /store
 COPY --from=build /totals.so .
-COPY voices.py server.py desk.js index.html greeting.json ./
+COPY due_calls.py voices.py server.py desk.js index.html greeting.json ./
 ENV FEE_DATA=/store
 USER desk
 EXPOSE 8000
